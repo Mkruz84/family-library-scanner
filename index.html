@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111417">
+<title>Family Library Scanner</title>
+<!--
+  Live barcode scanner for the Family Library app.
+  Open it as  https://<you>.github.io/<repo>/#<Apps Script deployment id>
+  The id lives only in the link (after #), never in this public file.
+  When a book barcode (ISBN, starts 978/979) is read, it opens the Family Library app
+  with ?isbn=...&back=<this page>, so the app looks the book up and offers "Scan next".
+-->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { --bg: #111417; --ink: #f1efe9; --muted: #a2a7ad; --accent: #7fbfa9; --warn: #f0d58a; --ok: #9fd9bd; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; min-height: 100dvh; }
+  header { padding: max(14px, env(safe-area-inset-top)) 16px 8px; display: flex; justify-content: space-between; align-items: baseline; }
+  h1 { margin: 0; font-size: 19px; font-weight: 650; }
+  header a { color: var(--accent); font-size: 14px; }
+  #stage { position: relative; flex: 1; margin: 0 12px; border-radius: 16px; overflow: hidden; background: #000; min-height: 320px; }
+  #reader { position: absolute; inset: 0; }
+  #reader video { width: 100% !important; height: 100% !important; object-fit: cover; }
+  #reader > div { display: none !important; }        /* hide the library's own overlay */
+  .frame { position: absolute; left: 8%; right: 8%; top: 38%; height: 24%; border: 3px solid rgba(255,255,255,.85);
+    border-radius: 14px; box-shadow: 0 0 0 9999px rgba(0,0,0,.35); pointer-events: none; transition: border-color .15s; }
+  .frame.got { border-color: var(--ok); box-shadow: 0 0 0 9999px rgba(30,90,63,.45); }
+  .line { position: absolute; left: 10%; right: 10%; top: 50%; height: 2px; background: rgba(255,80,80,.8); pointer-events: none;
+    animation: sweep 1.6s ease-in-out infinite alternate; }
+  @keyframes sweep { from { transform: translateY(-40px); } to { transform: translateY(40px); } }
+  #status { padding: 12px 16px; text-align: center; min-height: 52px; }
+  #status.warn { color: var(--warn); } #status.ok { color: var(--ok); font-weight: 600; }
+  .bar { padding: 0 16px max(16px, env(safe-area-inset-bottom)); display: flex; gap: 10px; }
+  .btn { flex: 1; text-align: center; padding: 13px; border-radius: 12px; font: inherit; font-weight: 600; text-decoration: none;
+    border: 1.5px solid var(--accent); color: var(--accent); background: none; }
+  .btn.primary { background: var(--accent); color: #10221c; border: 0; }
+  .hidden { display: none !important; }
+  #setup { padding: 24px 16px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>&#x1F4DA; Family Library scanner</h1>
+  <a id="openApp" href="#">Open library</a>
+</header>
+
+<div id="setup" class="hidden">
+  This page needs the full link from whoever set up the library (it ends with <b>#</b> and a long code).
+  Ask them to send it again, then add that link to your Home Screen.
+</div>
+
+<div id="stage">
+  <div id="reader"></div>
+  <div class="frame" id="frame"></div>
+  <div class="line" id="line"></div>
+</div>
+<div id="status">Starting camera&#x2026;</div>
+<div class="bar">
+  <button class="btn primary hidden" id="startBtn">&#x1F4F7; Start camera</button>
+  <a class="btn" id="typeBtn" href="#">Type ISBN / no ISBN</a>
+</div>
+
+<script>
+(function () {
+  var id = decodeURIComponent((location.hash || '').slice(1)).trim();
+  var ok = /^AKfyc[\w-]{20,}$/.test(id);
+  var appBase = 'https://script.google.com/macros/s/' + id + '/exec';
+  var back = location.href;
+  var $ = function (x) { return document.getElementById(x); };
+  var status = function (t, cls) { var s = $('status'); s.textContent = t; s.className = cls || ''; };
+
+  if (!ok) {
+    $('setup').classList.remove('hidden');
+    ['stage', 'status'].forEach(function (x) { $(x).classList.add('hidden'); });
+    $('openApp').classList.add('hidden'); $('typeBtn').classList.add('hidden');
+    return;
+  }
+  $('openApp').href = appBase;
+  $('typeBtn').href = appBase + '?back=' + encodeURIComponent(back);
+
+  var scanner = new Html5Qrcode('reader', {
+    formatsToSupport: [Html5QrcodeSupportedFormats.EAN_13],
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+    verbose: false
+  });
+  var done = false, lastNonIsbn = '';
+
+  function isValidIsbn13(d) {
+    if (!/^97[89]\d{10}$/.test(d)) return false;
+    var sum = 0;
+    for (var i = 0; i < 13; i++) sum += +d[i] * (i % 2 ? 3 : 1);
+    return sum % 10 === 0;
+  }
+  function beep() {
+    try {
+      var C = window.AudioContext || window.webkitAudioContext; var ctx = new C();
+      var o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 1400; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination);
+      o.start(); o.stop(ctx.currentTime + 0.12);
+    } catch (e) {}
+    try { navigator.vibrate && navigator.vibrate(60); } catch (e) {}
+  }
+  function onCode(text) {
+    if (done) return;
+    var d = String(text).replace(/\D/g, '');
+    if (!isValidIsbn13(d)) {
+      if (d !== lastNonIsbn) { lastNonIsbn = d; status('That’s not the book’s ISBN (probably the price code). Aim at the barcode starting 978.', 'warn'); }
+      return;
+    }
+    done = true;
+    beep();
+    $('frame').classList.add('got'); $('line').classList.add('hidden');
+    status('Got it: ' + d + ' — opening the library…', 'ok');
+    try { scanner.pause(true); } catch (e) {}
+    location.assign(appBase + '?isbn=' + d + '&back=' + encodeURIComponent(back));
+  }
+  function start() {
+    $('startBtn').classList.add('hidden');
+    status('Starting camera…');
+    scanner.start(
+      { facingMode: 'environment' },
+      {
+        fps: 15,
+        // Scan a wide band in the middle, matching the drawn frame.
+        qrbox: function (w, h) { return { width: Math.floor(w * 0.84), height: Math.max(80, Math.floor(h * 0.24)) }; },
+        videoConstraints: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
+      },
+      onCode,
+      function () {}
+    ).then(function () {
+      status('Hold the book’s barcode inside the box. It reads automatically.');
+    }).catch(function (err) {
+      status('Camera didn’t start (' + (err && err.message ? err.message : err) + '). Tap Start camera and allow camera access.', 'warn');
+      $('startBtn').classList.remove('hidden');
+    });
+  }
+  $('startBtn').onclick = start;
+  // Coming back from the library (Back button / Scan next) restarts the scanner.
+  window.addEventListener('pageshow', function (e) {
+    if (e.persisted) { done = false; $('frame').classList.remove('got'); $('line').classList.remove('hidden');
+      try { scanner.resume(); status('Hold the book’s barcode inside the box. It reads automatically.'); } catch (x) { start(); } }
+  });
+  start();
+})();
+</script>
+</body>
+</html>
