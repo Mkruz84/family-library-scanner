@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Scanner decoder test</title>
+<style>body{font:14px/1.5 -apple-system,sans-serif;background:#fff;color:#111;padding:16px} canvas{border:1px solid #ccc;max-width:100%;display:block;margin:4px 0 10px}</style></head>
+<body>
+<h3>Decoder test (same reader as the scanner)</h3>
+<pre id="out">running&#x2026;</pre>
+<div id="pics"></div>
+<script type="module">
+import { BarcodeDetector } from 'https://cdn.jsdelivr.net/npm/barcode-detector@3.2.4/ponyfill/+esm';
+const L = ['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
+const G = ['0100111','0110011','0011011','0100001','0011101','0111001','0000101','0010001','0001001','0010111'];
+const R = ['1110010','1100110','1101100','1000010','1011100','1001110','1010000','1000100','1001000','1110100'];
+const P = ['LLLLLL','LLGLGG','LLGGLG','LLGGGL','LGLLGG','LGGLLG','LGGGLL','LGLGLG','LGLGGL','LGGLGL'];
+function bits(code) {
+  const d = code.split('').map(Number), p = P[d[0]];
+  let b = '101';
+  for (let i = 1; i <= 6; i++) b += (p[i - 1] === 'L' ? L : G)[d[i]];
+  b += '01010';
+  for (let i = 7; i <= 12; i++) b += R[d[i]];
+  return b + '101';
+}
+function draw(code, mod, opts) {
+  const b = bits(code), quiet = 12 * mod, h = 70 * mod;
+  const c = document.createElement('canvas');
+  c.width = b.length * mod + 2 * quiet; c.height = h + 2 * quiet;
+  const x = c.getContext('2d');
+  x.fillStyle = '#f3efe4'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#1a1a1a';
+  for (let i = 0; i < b.length; i++) if (b[i] === '1') x.fillRect(quiet + i * mod, quiet, mod, h);
+  if (opts.blur || opts.noise || opts.rotate) {
+    const d = document.createElement('canvas'); d.width = c.width + 80; d.height = c.height + 80;
+    const y = d.getContext('2d'); y.fillStyle = '#d9d2c3'; y.fillRect(0, 0, d.width, d.height);
+    y.translate(d.width / 2, d.height / 2); y.rotate((opts.rotate || 0) * Math.PI / 180);
+    if (opts.blur) y.filter = 'blur(' + opts.blur + 'px)';
+    y.drawImage(c, -c.width / 2, -c.height / 2); y.setTransform(1, 0, 0, 1, 0, 0); y.filter = 'none';
+    if (opts.noise) { const im = y.getImageData(0, 0, d.width, d.height); for (let i = 0; i < im.data.length; i += 4) { const n = (Math.random() - .5) * opts.noise; im.data[i] += n; im.data[i + 1] += n; im.data[i + 2] += n; } y.putImageData(im, 0, 0); }
+    return d;
+  }
+  return c;
+}
+const det = new BarcodeDetector({ formats: ['ean_13'] });
+const cases = [
+  ['GEB clean, 3px bars', '9780465026562', 3, {}],
+  ['Strange Loop, 2px bars', '9780465030781', 2, {}],
+  ['Penguin Seneca, small 1.5px bars', '9780140442106', 1.5, {}],
+  ['Blurred 1.5px (like slight mis-focus)', '9780465026562', 3, { blur: 1.5 }],
+  ['Blurred 2.5px (badly out of focus)', '9780465026562', 3, { blur: 2.5 }],
+  ['Tilted 8 degrees + noise', '9780374528379', 3, { rotate: 8, noise: 60 }],
+  ['Price code 51800 style (not an ISBN)', '5012345678900', 3, {}]
+];
+const out = [];
+for (const [name, code, mod, opts] of cases) {
+  const c = draw(code, mod, opts);
+  document.getElementById('pics').append(Object.assign(document.createElement('div'), { textContent: name }), c);
+  const t0 = performance.now();
+  let res;
+  try { res = (await det.detect(c)).map((f) => f.rawValue).join(',') || 'NOT READ'; } catch (e) { res = 'ERROR ' + e.message; }
+  out.push((res === code ? 'PASS ' : 'FAIL ') + name + ' -> ' + res + ' (' + Math.round(performance.now() - t0) + ' ms)');
+  document.getElementById('out').textContent = out.join('\n');
+}
+document.title = 'DONE';
+</script>
+</body>
+</html>
